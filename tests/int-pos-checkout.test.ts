@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
 import { POST as posCheckout } from '@/app/api/admin/pos/checkout/route'
-import { getTestDb, ensureSeeded, cleanMutations, disconnectTestDb, refreshIds, testBranchId, testProductId, testCashierId, testShiftId, signedSession } from './test-db'
+import { getTestDb, ensureSeeded, cleanMutations, disconnectTestDb, refreshIds, testBranchId, testProductId, testCashierId, testManagerId, testShiftId, signedSession } from './test-db'
 import { mockRequest, getJson } from './mock-request'
 
 describe('INTEGRATION: POS checkout + shift totals', () => {
@@ -92,6 +92,86 @@ describe('INTEGRATION: POS checkout + shift totals', () => {
     const shift = await db.shift.findUnique({ where: { id: testShiftId } })
     expect(shift!.cardSales).toBeGreaterThan(0)
     expect(shift!.cashSales).toBe(0)
+  })
+
+  it('cashier cannot exceed the configured manual discount limit', async () => {
+    const db = getTestDb()
+    const beforeInv = await db.inventory.findFirst({ where: { productId: testProductId, branchId: testBranchId } })
+
+    const res = await posCheckout(mockRequest({
+      method: 'POST',
+      cookies: { kh_session: signedSession(testCashierId) },
+      body: {
+        shiftId: testShiftId,
+        items: [{ productId: testProductId, quantity: 5, price: 999, name: 'ราคาจาก client ต้องถูกละเลย' }],
+        paymentMethod: 'CASH',
+        discount: 31, // subtotal is 150; 20% cashier limit is 30
+      },
+    }))
+
+    expect(res.status).toBeGreaterThanOrEqual(400)
+    const afterInv = await db.inventory.findFirst({ where: { productId: testProductId, branchId: testBranchId } })
+    expect(afterInv!.quantity).toBe(beforeInv!.quantity)
+  })
+
+  it('manager cannot set a discount above the subtotal', async () => {
+    const db = getTestDb()
+    const beforeInv = await db.inventory.findFirst({ where: { productId: testProductId, branchId: testBranchId } })
+
+    const res = await posCheckout(mockRequest({
+      method: 'POST',
+      cookies: { kh_session: signedSession(testManagerId) },
+      body: {
+        shiftId: testShiftId,
+        items: [{ productId: testProductId, quantity: 1, price: 999, name: 'ราคาจาก client ต้องถูกละเลย' }],
+        paymentMethod: 'CASH',
+        discount: 31, // subtotal is 30; manager bypasses role limit but not subtotal cap
+      },
+    }))
+
+    expect(res.status).toBeGreaterThanOrEqual(400)
+    const afterInv = await db.inventory.findFirst({ where: { productId: testProductId, branchId: testBranchId } })
+    expect(afterInv!.quantity).toBe(beforeInv!.quantity)
+  })
+
+  it('rejects underpaid cash without consuming stock', async () => {
+    const db = getTestDb()
+    const beforeInv = await db.inventory.findFirst({ where: { productId: testProductId, branchId: testBranchId } })
+
+    const res = await posCheckout(mockRequest({
+      method: 'POST',
+      cookies: { kh_session: signedSession(testCashierId) },
+      body: {
+        shiftId: testShiftId,
+        items: [{ productId: testProductId, quantity: 1, price: 999, name: 'ราคาจาก client ต้องถูกละเลย' }],
+        paymentMethod: 'CASH',
+        receivedAmount: 29,
+      },
+    }))
+
+    expect(res.status).toBeGreaterThanOrEqual(400)
+    const afterInv = await db.inventory.findFirst({ where: { productId: testProductId, branchId: testBranchId } })
+    expect(afterInv!.quantity).toBe(beforeInv!.quantity)
+  })
+
+  it('rejects underpaid cash component in split payment without consuming stock', async () => {
+    const db = getTestDb()
+    const beforeInv = await db.inventory.findFirst({ where: { productId: testProductId, branchId: testBranchId } })
+
+    const res = await posCheckout(mockRequest({
+      method: 'POST',
+      cookies: { kh_session: signedSession(testCashierId) },
+      body: {
+        shiftId: testShiftId,
+        items: [{ productId: testProductId, quantity: 1, price: 999, name: 'ราคาจาก client ต้องถูกละเลย' }],
+        payments: [{ method: 'CASH', amount: 10 }, { method: 'CARD', amount: 20 }],
+        receivedAmount: 9,
+      },
+    }))
+
+    expect(res.status).toBeGreaterThanOrEqual(400)
+    const afterInv = await db.inventory.findFirst({ where: { productId: testProductId, branchId: testBranchId } })
+    expect(afterInv!.quantity).toBe(beforeInv!.quantity)
   })
 
   it('invalid payment method fails safely', async () => {

@@ -111,7 +111,7 @@ export const posCheckoutPayloadSchema = z.object({
   ).max(6).optional(),
   receivedAmount: moneySchema.optional(),
   customerId: z.string().optional(),
-  discount: moneySchema.default(0),
+  discount: moneySchema.max(10_000_000).default(0),
   notes: z.string().max(500).optional(),
   refCode: z.string().max(100).optional(),
 }).refine(

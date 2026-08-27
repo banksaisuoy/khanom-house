@@ -144,4 +144,84 @@ describe('INTEGRATION: Public checkout atomicity', () => {
     }))
     expect(res.status).toBeGreaterThanOrEqual(400)
   })
+
+  it('non-cash checkout remains pending until provider verification', async () => {
+    const db = getTestDb()
+    const res = await checkout(mockRequest({
+      method: 'POST',
+      body: {
+        items: [{ productId: testProductId, quantity: 1, price: 999, name: 'ราคาจาก client ต้องถูกละเลย' }],
+        customerName: 'ลูกค้ารอชำระ',
+        customerPhone: '0810000094',
+        paymentMethod: 'PROMPTPAY',
+        address: '123',
+      },
+    }))
+    const data = await getJson(res)
+
+    expect(res.status).toBe(201)
+    const order = await db.order.findUnique({ where: { id: data.orderId }, include: { payment: true } })
+    expect(order?.status).toBe('PENDING')
+    expect(order?.paymentStatus).toBe('UNPAID')
+    expect(order?.payment?.status).toBe('PENDING')
+  })
+
+  it('flash-sale stock is consumed by at most one concurrent flash-price checkout', async () => {
+    const db = getTestDb()
+    const original = await db.product.findUnique({ where: { id: testProductId } })
+    expect(original).toBeDefined()
+
+    await db.product.update({
+      where: { id: testProductId },
+      data: {
+        isFlashSale: true,
+        flashSalePrice: 20,
+        flashSaleEndAt: new Date(Date.now() + 60_000),
+        flashSaleStock: 1,
+        soldCount: 0,
+      },
+    })
+
+    try {
+      const requests = ['0810000091', '0810000092'].map((phone) => checkout(mockRequest({
+        method: 'POST',
+        body: {
+          items: [{ productId: testProductId, quantity: 1, price: 999, name: 'ราคาจาก client ต้องถูกละเลย' }],
+          customerName: 'ลูกค้า flash sale',
+          customerPhone: phone,
+          paymentMethod: 'CASH',
+          address: '123',
+        },
+      })))
+      const responses = await Promise.all(requests)
+      const successfulResponses = responses.filter((response) => response.status === 201)
+      const successful = await Promise.all(successfulResponses.map((response) => getJson(response)))
+
+      expect(successful.length).toBeGreaterThanOrEqual(1)
+      const orders = await db.order.findMany({
+        where: { id: { in: successful.map((data) => data.orderId) } },
+        include: { items: true },
+      })
+      const flashPricedItems = orders.flatMap((order) => order.items).filter((item) => item.price === 20)
+      expect(flashPricedItems).toHaveLength(1)
+
+      const product = await db.product.findUnique({ where: { id: testProductId } })
+      const inv = await db.inventory.findFirst({ where: { productId: testProductId, branchId: testBranchId } })
+      expect(product?.flashSaleStock).toBe(0)
+      expect(product?.flashSaleStock ?? 0).toBeGreaterThanOrEqual(0)
+      expect(product?.soldCount).toBe(successful.length)
+      expect(inv?.quantity).toBe(10 - successful.length)
+    } finally {
+      await db.product.update({
+        where: { id: testProductId },
+        data: {
+          isFlashSale: original!.isFlashSale,
+          flashSalePrice: original!.flashSalePrice,
+          flashSaleEndAt: original!.flashSaleEndAt,
+          flashSaleStock: original!.flashSaleStock,
+          soldCount: original!.soldCount,
+        },
+      })
+    }
+  })
 })

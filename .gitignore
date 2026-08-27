@@ -53,6 +53,10 @@ server.log
 # Skills directory
 /skills/db/
 backups/
+# Runtime databases must stay outside git; keep only schema/seed/migrations.
+db/*.db
+db/*.sqlite
+db/*.sqlite3
 upload/
 skills/
 .zscripts/

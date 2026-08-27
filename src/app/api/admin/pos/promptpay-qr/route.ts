@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server'
 import { ok, handle, badRequest } from '@/lib/api-response'
 import { requirePermission } from '@/lib/auth'
 import { z } from 'zod'
+import QRCode from 'qrcode'
 
 // ============================================================
 // POST /api/admin/pos/promptpay-qr
@@ -10,7 +11,7 @@ import { z } from 'zod'
 //
 //   Returns:
 //     qrPayload — EMVCo-style Tag 29 payload (demo)
-//     qrImageUrl — https://promptpay.io/{id}/{amount}.png placeholder
+//     qrImageUrl — locally generated QR data URL
 //     promptPayId — the merchant ID used
 //     amount
 // ============================================================
@@ -19,7 +20,7 @@ const qrSchema = z.object({
   promptPayId: z.string().trim().min(8).max(20).optional(),
 })
 
-// Default demo merchant (the phone number used across the codebase already).
+// Development-only fallback. Production must provide PROMPTPAY_ID.
 const DEFAULT_PROMPTPAY_ID = '0812345678'
 
 // CRC16-CCITT (0x1021) — required by the EMVCo QR spec for the closing tag.
@@ -69,8 +70,12 @@ export const POST = handle(async (req: NextRequest) => {
   await requirePermission(req, 'pos.read')
   const body = qrSchema.parse(await req.json())
 
-  const promptPayId = body.promptPayId || DEFAULT_PROMPTPAY_ID
+  const configuredId = process.env.PROMPTPAY_ID || ''
+  const promptPayId = body.promptPayId || configuredId || (process.env.NODE_ENV !== 'production' ? DEFAULT_PROMPTPAY_ID : '')
   const amount = body.amount
+  if (!promptPayId) {
+    return badRequest('ยังไม่ได้ตั้งค่า PROMPTPAY_ID สำหรับ production')
+  }
 
   // Validate the ID looks like a Thai phone (10 digits starting 0) or tax ID (10/13 digits)
   const idDigits = promptPayId.replace(/[^\d]/g, '')
@@ -79,7 +84,13 @@ export const POST = handle(async (req: NextRequest) => {
   }
 
   const qrPayload = buildPromptPayPayload(idDigits, amount)
-  const qrImageUrl = `https://promptpay.io/${idDigits}/${amount.toFixed(2)}.png`
+  // Generate the QR locally so production does not leak merchant ID/amount to
+  // an untrusted image service and still returns the existing field name.
+  const qrImageUrl = await QRCode.toDataURL(qrPayload, {
+    errorCorrectionLevel: 'M',
+    margin: 1,
+    width: 360,
+  })
 
   return ok({
     ok: true,
@@ -87,5 +98,6 @@ export const POST = handle(async (req: NextRequest) => {
     qrImageUrl,
     promptPayId: idDigits,
     amount,
+    configured: Boolean(configuredId),
   })
 })

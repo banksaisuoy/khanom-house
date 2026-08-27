@@ -25,9 +25,12 @@ export const POST = handle(async (req: NextRequest, { params }: { params: Promis
         include: { items: true },
       })
       if (order) {
-        for (const item of order.items) {
+          for (const item of order.items) {
           const inv = await tx.inventory.findFirst({
-            where: { productId: item.productId },
+            where: {
+              productId: item.productId,
+              ...(order.branchId ? { branchId: order.branchId } : {}),
+            },
           })
           if (inv) {
             await tx.inventory.update({

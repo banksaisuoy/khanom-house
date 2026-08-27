@@ -98,15 +98,6 @@ export function OrderTracking({ initialOrderNo, initialOrder }: Props) {
   const [error, setError] = React.useState<string | null>(null)
   const [searched, setSearched] = React.useState(!!initialOrderNo)
 
-  // If we were given an order number but SSR couldn't find the order
-  // (or it was a phone lookup that needs the API), trigger a client-side
-  // lookup so the not-found UI renders correctly.
-  React.useEffect(() => {
-    if (initialOrderNo && !initialOrder) {
-      lookup(initialOrderNo)
-    }
-  }, [initialOrderNo, initialOrder])
-
   const lookup = async (q: string) => {
     const trimmed = q.trim()
     if (!trimmed) return
@@ -128,6 +119,14 @@ export function OrderTracking({ initialOrderNo, initialOrder }: Props) {
       setLoading(false)
     }
   }
+
+  // If we were given an order number but SSR could not find it, trigger a
+  // client-side lookup so the not-found UI renders correctly.
+  React.useEffect(() => {
+    if (initialOrderNo && !initialOrder) {
+      void lookup(initialOrderNo)
+    }
+  }, [initialOrderNo, initialOrder])
 
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault()

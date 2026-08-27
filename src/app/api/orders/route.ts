@@ -193,15 +193,26 @@ export const POST = handle(async (req: NextRequest) => {
           refType: 'ORDER',
         },
       })
-      // Decrement flash sale stock if applicable (guarded to avoid negative)
+      // Decrement flash-sale stock with a compare-and-set guard. The initial
+      // read above is only a pricing decision; this write is the concurrency
+      // boundary that prevents two checkouts from consuming the same units.
       if (it.isFlash) {
-        await tx.product.update({
-          where: { id: it.productId },
+        const flashUpdate = await tx.product.updateMany({
+          where: {
+            id: it.productId,
+            isActive: true,
+            isFlashSale: true,
+            flashSaleEndAt: { gt: now },
+            flashSaleStock: { gte: it.quantity },
+          },
           data: {
             soldCount: { increment: it.quantity },
             flashSaleStock: { decrement: it.quantity },
           },
         })
+        if (flashUpdate.count === 0) {
+          throw new ConflictError(`สินค้า flash sale "${it.name}" เหลือไม่พอ`)
+        }
       } else {
         await tx.product.update({
           where: { id: it.productId },
@@ -215,7 +226,10 @@ export const POST = handle(async (req: NextRequest) => {
       ? new Date(`${body.wantAt}T${body.wantTime || '10:00'}:00`)
       : null
 
-    const isCash = body.paymentMethod === 'CASH'
+    // Until a verified provider webhook is configured, every website payment
+    // remains pending. Never treat a client-selected method as proof of funds.
+    const initialOrderStatus = 'PENDING'
+    const initialPaymentStatus = 'UNPAID'
     const order = await tx.order.create({
       data: {
         orderNo,
@@ -225,8 +239,8 @@ export const POST = handle(async (req: NextRequest) => {
         customerPhone: body.customerPhone,
         customerEmail: body.customerEmail || null,
         type: 'DELIVERY',
-        status: isCash ? 'PENDING' : 'PAID',
-        paymentStatus: isCash ? 'UNPAID' : 'PAID',
+        status: initialOrderStatus,
+        paymentStatus: initialPaymentStatus,
         paymentMethod: body.paymentMethod,
         subtotal,
         discount,
@@ -254,11 +268,9 @@ export const POST = handle(async (req: NextRequest) => {
         orderId: order.id,
         method: body.paymentMethod,
         amount: total,
-        refCode:
-          body.paymentMethod === 'PROMPTPAY'
-            ? 'PP' + Date.now().toString().slice(-10)
-            : null,
-        status: isCash ? 'PENDING' : 'SUCCESS',
+        // A reference is assigned only by the payment provider/webhook.
+        refCode: null,
+        status: 'PENDING',
       },
     })
 
