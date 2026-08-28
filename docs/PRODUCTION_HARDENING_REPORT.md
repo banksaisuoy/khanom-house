@@ -8,8 +8,8 @@
 |---|---|
 | Remote PR head | `b02b5163fa6706c3851ffc394b7a4135eb4eec12` |
 | Local handoff head | `be2372cc4a949fddc5830a38347482919cc56471` |
-| Handoff bundle | [Google Drive รุ่น 2026-08-27.3](https://drive.google.com/drive/folders/1ermg54w5NpKF7ZLd7RXSJ9PHV9YbegzI) |
-| Master report | [FINAL_REPORT_TH.md ใน Drive](https://drive.google.com/drive/folders/1ermg54w5NpKF7ZLd7RXSJ9PHV9YbegzI) |
+| Handoff bundle | [Google Drive รุ่น 2026-08-28.4](https://drive.google.com/drive/folders/10feI_U8qb_XixTdr6XUVqU-vYb_7vigI) |
+| Master report | [FINAL_REPORT_TH.md ใน Drive](https://drive.google.com/drive/folders/10feI_U8qb_XixTdr6XUVqU-vYb_7vigI) |
 
 Remote branch มี source hardening หลักแล้ว ส่วน local handoff head มี PostgreSQL workflow patch เพิ่มเติมที่ยัง push ไม่ได้ เพราะ credential ปัจจุบันไม่มีสิทธิ์เขียน `.github/workflows/ci.yml` ต้องใช้ credential ที่มี `Contents: Read and write` และ `Workflows: Read and write`
 
