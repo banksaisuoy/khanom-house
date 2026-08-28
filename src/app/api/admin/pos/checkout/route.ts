@@ -46,8 +46,14 @@ export const POST = handle(async (req: NextRequest) => {
   }
 
   const result = await db.$transaction(async (tx) => {
-    // 1. Re-verify prices server-side
-    const productIds = Array.from(new Set(body.items.map((i) => i.productId)))
+    // 1. Re-verify prices server-side and aggregate duplicate product lines.
+    // Never trust client-provided names, prices, totals, or duplicate line items.
+    const aggregated = new Map<string, number>()
+    for (const item of body.items) {
+      aggregated.set(item.productId, (aggregated.get(item.productId) ?? 0) + item.quantity)
+    }
+    const normalizedItems = Array.from(aggregated, ([productId, quantity]) => ({ productId, quantity }))
+    const productIds = normalizedItems.map((i) => i.productId)
     const products = await tx.product.findMany({
       where: { id: { in: productIds }, isActive: true },
     })
@@ -56,7 +62,7 @@ export const POST = handle(async (req: NextRequest) => {
     }
     const productMap = new Map(products.map((p) => [p.id, p]))
 
-    const lineItems = body.items.map((it) => {
+    const lineItems = normalizedItems.map((it) => {
       const p = productMap.get(it.productId)!
       const unitPrice = p.price
       const lineTotal = unitPrice * it.quantity
@@ -69,7 +75,17 @@ export const POST = handle(async (req: NextRequest) => {
       }
     })
     const subtotal = lineItems.reduce((s, it) => s + it.total, 0)
-    const discount = body.discount ?? 0
+    const requestedDiscount = body.discount ?? 0
+    const maxManualDiscountPercent = Number(process.env.POS_MAX_MANUAL_DISCOUNT_PERCENT ?? 20)
+    const maxManualDiscount = subtotal * (Number.isFinite(maxManualDiscountPercent) ? Math.max(0, Math.min(100, maxManualDiscountPercent)) / 100 : 0.2)
+    const managerRoles = new Set(['SUPER_ADMIN', 'BRANCH_MANAGER'])
+    if (!managerRoles.has(user.role) && requestedDiscount > maxManualDiscount) {
+      throw new Error(`ส่วนลดเกินสิทธิ์ (สูงสุด ${Math.round(maxManualDiscountPercent)}%)`)
+    }
+    if (requestedDiscount > subtotal) {
+      throw new Error('ส่วนลดต้องไม่เกินยอดสินค้า')
+    }
+    const discount = requestedDiscount
     const total = Math.max(0, subtotal - discount)
 
     // Validate split-payment sum
@@ -114,21 +130,22 @@ export const POST = handle(async (req: NextRequest) => {
       })
     }
 
-    // 3. Compute receivedAmount + change for the bill record
-    //    For CASH-only single payment, use the supplied receivedAmount.
-    //    For split, receivedAmount = sum of cash, change = max(0, cashReceived - cashPortion).
+    // 3. Compute receivedAmount + change for the bill record.
+    // A cashier may omit receivedAmount for exact payment, but an explicitly
+    // underpaid cash transaction must never be marked COMPLETED.
     let receivedAmount: number | null = null
     let change: number | null = null
-    if (!isSplit && primaryMethod === 'CASH' && body.receivedAmount != null) {
-      receivedAmount = body.receivedAmount
-      change = Math.max(0, body.receivedAmount - total)
+    if (!isSplit && primaryMethod === 'CASH') {
+      receivedAmount = body.receivedAmount ?? total
+      if (receivedAmount < total) throw new Error('ยอดเงินสดที่รับน้อยกว่ายอดที่ต้องชำระ')
+      change = receivedAmount - total
     } else if (isSplit) {
       const cashPayment = payments.find((p) => p.method === 'CASH')
       if (cashPayment) {
-        // Use the supplied receivedAmount (or default to cashPayment amount)
         const cashReceived = body.receivedAmount ?? cashPayment.amount
+        if (cashReceived < cashPayment.amount) throw new Error('ยอดเงินสดที่รับน้อยกว่าส่วนเงินสดที่ต้องชำระ')
         receivedAmount = cashReceived
-        change = Math.max(0, cashReceived - cashPayment.amount)
+        change = cashReceived - cashPayment.amount
       } else {
         receivedAmount = total
         change = 0

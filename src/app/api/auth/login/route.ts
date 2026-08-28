@@ -24,8 +24,12 @@ import { signSessionToken } from '@/lib/session-signing'
 import { logAudit } from '@/lib/audit'
 import bcrypt from 'bcryptjs'
 import type { NextRequest } from 'next/server'
+import { rateLimitResponse } from '@/lib/rate-limit'
 
 export const POST = handle(async (req: NextRequest) => {
+  const limited = rateLimitResponse(req, 10, 60)
+  if (limited) return limited
+
   const body = await req.json().catch(() => null)
   if (!body?.email || !body?.password) {
     return badRequest('กรุณากรอกอีเมลและรหัสผ่าน')
